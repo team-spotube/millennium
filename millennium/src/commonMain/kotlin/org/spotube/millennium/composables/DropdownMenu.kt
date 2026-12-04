@@ -1,6 +1,7 @@
 package org.spotube.millennium.composables
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -59,8 +60,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -78,8 +82,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.composeunstyled.AnchorAlignment
 import com.composeunstyled.AnchorSide
 import com.composeunstyled.DropdownMenuPanel
@@ -416,6 +426,7 @@ fun MillenniumDropdownMenu(
     enterScale: Float? = null,
     exitScale: Float? = null,
     alpha: Float? = null,
+    passThroughOutsideClicks: Boolean = false,
     theme: MillenniumDropdownMenuTheme = MillenniumTheme.dropdownMenuTheme,
     anchor: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -485,47 +496,108 @@ fun MillenniumDropdownMenu(
             targetOffsetX = { -(it * panelProperties.exitSlideFraction).toInt() },
         )
     }
+    val panelModifier = Modifier
+        .widthIn(min = minimumWidth ?: panelProperties.minimumWidth)
+        .millenniumSurface(
+            background = resolvedPanelBackground,
+            shape = panelShape ?: panelProperties.panelShape,
+            borderColor = resolvedPanelBorderColor,
+            borderWidth = panelBorderWidth ?: panelProperties.panelBorderWidth,
+            shadowElevation = panelShadowElevation ?: panelProperties.panelShadowElevation,
+            innerGlowColor = resolvedPanelGlowColor,
+            bottomRimColor = panelProperties.panelBottomRimColor,
+            orbColor = panelProperties.panelOrbColor,
+            shadowColor = panelProperties.panelShadowColor ?: Color.Black.copy(alpha = 0.16f),
+        )
+        .then(
+            if (panelProperties.panelOverlayBrush != null) {
+                Modifier.background(panelProperties.panelOverlayBrush)
+            } else {
+                Modifier
+            },
+        )
+        .padding(panelPadding ?: panelProperties.panelPadding)
+        .alpha(alpha ?: panelProperties.alpha)
+    val panelEnter = fadeIn(tween(resolvedOpenMillis, easing = FastOutSlowInEasing)) +
+        scaleIn(
+            initialScale = resolvedEnterScale,
+            transformOrigin = transformOrigin,
+            animationSpec = enterSpring,
+        ) + enterSlide
+    val panelExit = fadeOut(tween(resolvedCloseMillis, easing = FastOutLinearInEasing)) +
+        scaleOut(
+            targetScale = resolvedExitScale,
+            transformOrigin = transformOrigin,
+            animationSpec = exitSpec,
+        ) + exitSlide
+    val resolvedSideOffset = sideOffset ?: panelProperties.sideOffset
+
+    if (passThroughOutsideClicks) {
+        val visibleState = remember { MutableTransitionState(false) }
+        visibleState.targetState = expanded
+        val token = remember { Any() }
+        LaunchedEffect(expanded) {
+            if (expanded) {
+                ActivePassThroughMenuRegistry.activate(token) { onExpandedChange(false) }
+            } else {
+                ActivePassThroughMenuRegistry.clear(token)
+            }
+        }
+        DisposableEffect(token) {
+            onDispose { ActivePassThroughMenuRegistry.clear(token) }
+        }
+        val density = LocalDensity.current
+        val sideOffsetPx = with(density) { resolvedSideOffset.roundToPx() }
+        val positionProvider = remember(side, alignment, sideOffsetPx) {
+            PassThroughDropdownPositionProvider(side, alignment, sideOffsetPx)
+        }
+        Box(modifier = modifier) {
+            anchor()
+            if (visibleState.currentState || visibleState.targetState) {
+                Popup(
+                    popupPositionProvider = positionProvider,
+                    onDismissRequest = { onExpandedChange(false) },
+                    properties = PopupProperties(
+                        focusable = false,
+                        dismissOnBackPress = true,
+                        dismissOnClickOutside = true,
+                    ),
+                ) {
+                    AnimatedVisibility(
+                        visibleState = visibleState,
+                        enter = panelEnter,
+                        exit = panelExit,
+                    ) {
+                        CompositionLocalProvider(LocalMillenniumPassThroughDismiss provides { onExpandedChange(false) }) {
+                            Column(
+                                modifier = panelModifier.width(width ?: panelProperties.itemWidth),
+                                verticalArrangement = Arrangement.spacedBy(sectionSpacing ?: panelProperties.itemSpacing),
+                            ) {
+                                MillenniumStyledContent(panelProperties.itemTextStyle, panelProperties.panelForeground ?: colors.text) {
+                                    content()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     UnstyledDropdownMenu(
         expanded = expanded,
         onExpandedChange = onExpandedChange,
         modifier = modifier,
         side = side,
         alignment = alignment,
-        sideOffset = sideOffset ?: panelProperties.sideOffset,
+        sideOffset = resolvedSideOffset,
         anchor = anchor,
         panel = {
             DropdownMenuPanel(
-                modifier = Modifier.widthIn(min = minimumWidth ?: panelProperties.minimumWidth).millenniumSurface(
-                    background = resolvedPanelBackground,
-                    shape = panelShape ?: panelProperties.panelShape,
-                    borderColor = resolvedPanelBorderColor,
-                    borderWidth = panelBorderWidth ?: panelProperties.panelBorderWidth,
-                    shadowElevation = panelShadowElevation ?: panelProperties.panelShadowElevation,
-                    innerGlowColor = resolvedPanelGlowColor,
-                    bottomRimColor = panelProperties.panelBottomRimColor,
-                    orbColor = panelProperties.panelOrbColor,
-                    shadowColor = panelProperties.panelShadowColor ?: Color.Black.copy(alpha = 0.16f),
-                )
-                    .then(
-                        if (panelProperties.panelOverlayBrush != null) {
-                            Modifier.background(panelProperties.panelOverlayBrush)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(panelPadding ?: panelProperties.panelPadding).alpha(alpha ?: panelProperties.alpha),
-                enter = fadeIn(tween(resolvedOpenMillis, easing = FastOutSlowInEasing)) +
-                    scaleIn(
-                        initialScale = resolvedEnterScale,
-                        transformOrigin = transformOrigin,
-                        animationSpec = enterSpring,
-                    ) + enterSlide,
-                exit = fadeOut(tween(resolvedCloseMillis, easing = FastOutLinearInEasing)) +
-                    scaleOut(
-                        targetScale = resolvedExitScale,
-                        transformOrigin = transformOrigin,
-                        animationSpec = exitSpec,
-                    ) + exitSlide,
+                modifier = panelModifier,
+                enter = panelEnter,
+                exit = panelExit,
             ) {
                 Column(
                     modifier = Modifier.width(width ?: panelProperties.itemWidth),
@@ -536,6 +608,63 @@ fun MillenniumDropdownMenu(
             }
         },
     )
+}
+
+private val LocalMillenniumPassThroughDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+private object ActivePassThroughMenuRegistry {
+    private var activeToken: Any? = null
+    private var activeDismiss: (() -> Unit)? = null
+
+    fun activate(token: Any, dismiss: () -> Unit) {
+        if (activeToken !== token) {
+            activeDismiss?.invoke()
+            activeToken = token
+            activeDismiss = dismiss
+        }
+    }
+
+    fun clear(token: Any) {
+        if (activeToken === token) {
+            activeToken = null
+            activeDismiss = null
+        }
+    }
+}
+
+private class PassThroughDropdownPositionProvider(
+    private val side: AnchorSide,
+    private val alignment: AnchorAlignment,
+    private val sideOffsetPx: Int,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val rawX = when (side) {
+            AnchorSide.Start -> anchorBounds.left - popupContentSize.width - sideOffsetPx
+            AnchorSide.End -> anchorBounds.right + sideOffsetPx
+            AnchorSide.Top, AnchorSide.Bottom -> when (alignment) {
+                AnchorAlignment.Start -> anchorBounds.left
+                AnchorAlignment.Center -> anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+                AnchorAlignment.End -> anchorBounds.right - popupContentSize.width
+            }
+        }
+        val rawY = when (side) {
+            AnchorSide.Top -> anchorBounds.top - popupContentSize.height - sideOffsetPx
+            AnchorSide.Bottom -> anchorBounds.bottom + sideOffsetPx
+            AnchorSide.Start, AnchorSide.End -> when (alignment) {
+                AnchorAlignment.Start -> anchorBounds.top
+                AnchorAlignment.Center -> anchorBounds.top + (anchorBounds.height - popupContentSize.height) / 2
+                AnchorAlignment.End -> anchorBounds.bottom - popupContentSize.height
+            }
+        }
+        val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+        val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+        return IntOffset(rawX.coerceIn(0, maxX), rawY.coerceIn(0, maxY))
+    }
 }
 
 /**
@@ -1465,33 +1594,61 @@ fun MillenniumDropdownMenuItemContainer(
             state, selected, destructive, animatedForeground, mutedForeground, iconTint,
         )
     }
+    val passThroughDismiss = LocalMillenniumPassThroughDismiss.current
+    val itemModifier = modifier.millenniumActionPointer(enabled).fillMaxWidth()
+        .heightIn(min = minimumHeight ?: properties.itemMinimumHeight)
+        .graphicsLayer { scaleX = itemScale; scaleY = itemScale }
+        .alpha(animatedAlpha)
+        .millenniumSurface(
+            resolvedBackground, resolvedShape,
+            borderColor = animatedBorderColor,
+            borderWidth = if (active || borderColor != null || properties.itemBorderColor != null) {
+                borderWidth ?: properties.itemBorderWidth
+            } else 0.dp,
+            shadowElevation = itemElevation,
+            // Translucent washes must not paint a shadow behind themselves.
+            opaqueFill = onFilled || background != null,
+            innerGlowColor = innerGlowColor ?: properties.itemGlowColor
+                ?: if (onFilled) colors.highlight.copy(alpha = 0.35f) else null,
+            bottomRimColor = properties.itemBottomRimColor,
+            orbColor = properties.itemOrbColor,
+            shadowColor = properties.itemShadowColor ?: Color.Black.copy(alpha = 0.16f),
+        )
+        .then(if (properties.itemOverlayBrush != null) Modifier.background(properties.itemOverlayBrush) else Modifier)
+        .millenniumInteractionSurface(state, resolvedShape, animationMillis = resolvedStateMillis)
+
+    if (passThroughDismiss != null) {
+        Box(
+            modifier = itemModifier.clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    onClick()
+                    if (closeOnClick) passThroughDismiss()
+                },
+            ),
+        ) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = minimumHeight ?: properties.itemMinimumHeight)
+                    .padding(contentPadding ?: properties.itemPadding),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompositionLocalProvider(LocalMillenniumDropdownMenuItemVisuals provides visuals) { content(visuals) }
+            }
+        }
+        return
+    }
+
     UnstyledDropdownMenuItem(
         onClick = onClick,
         enabled = enabled,
         closeOnClick = closeOnClick,
         indication = null,
         interactionSource = interaction,
-        modifier = modifier.millenniumActionPointer(enabled).fillMaxWidth()
-            .heightIn(min = minimumHeight ?: properties.itemMinimumHeight)
-            .graphicsLayer { scaleX = itemScale; scaleY = itemScale }
-            .alpha(animatedAlpha)
-            .millenniumSurface(
-                resolvedBackground, resolvedShape,
-                borderColor = animatedBorderColor,
-                borderWidth = if (active || borderColor != null || properties.itemBorderColor != null) {
-                    borderWidth ?: properties.itemBorderWidth
-                } else 0.dp,
-                shadowElevation = itemElevation,
-                // Translucent washes must not paint a shadow behind themselves.
-                opaqueFill = onFilled || background != null,
-                innerGlowColor = innerGlowColor ?: properties.itemGlowColor
-                    ?: if (onFilled) colors.highlight.copy(alpha = 0.35f) else null,
-                bottomRimColor = properties.itemBottomRimColor,
-                orbColor = properties.itemOrbColor,
-                shadowColor = properties.itemShadowColor ?: Color.Black.copy(alpha = 0.16f),
-            )
-            .then(if (properties.itemOverlayBrush != null) Modifier.background(properties.itemOverlayBrush) else Modifier)
-            .millenniumInteractionSurface(state, resolvedShape, animationMillis = resolvedStateMillis),
+        modifier = itemModifier,
     ) {
         Row(
             Modifier.fillMaxWidth()
